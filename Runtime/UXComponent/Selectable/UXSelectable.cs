@@ -224,6 +224,11 @@ namespace UnityEngine.UI
 
         protected override void DoStateTransition(SelectionState state, bool instant)
         {
+            // 停用时基类什么都不画（Selectable.DoStateTransition 一开头就返回），这里也不能记下状态：
+            // 否则重新启用时 OnEnable 的那次刷新会被下面的去重当成"没变"跳过，画面停在 InstantClearState 留下的白色。
+            if (!gameObject.activeInHierarchy)
+                return;
+
             if (m_HasExternalState)
             {
                 state = ToSelectionState(m_ExternalState);

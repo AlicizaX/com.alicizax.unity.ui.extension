@@ -94,6 +94,35 @@ namespace AlicizaX.UI.NavigationTests
         }
 
         [UnityTest]
+        public IEnumerator StateChangedWhileInactiveIsDrawnOnEnable()
+        {
+            root = new GameObject("inactive-state", typeof(RectTransform));
+            root.SetActive(false);
+            RecordingGraphic graphic = root.AddComponent<RecordingGraphic>();
+            UXSelectable selectable = root.AddComponent<UXSelectable>();
+            Color normal = new Color(0.5f, 0.5f, 0.5f, 1f);
+            ColorBlock colors = selectable.colors;
+            colors.normalColor = normal;
+            colors.fadeDuration = 0f;
+            selectable.colors = colors;
+            selectable.targetGraphic = graphic;
+
+            // 停用期间设置的属性都会触发状态切换，启用时要按当前状态画上
+            root.SetActive(true);
+            yield return null;
+            Assert.That(graphic.canvasRenderer.GetColor(), Is.EqualTo(normal),
+                "停用期间设置的颜色没有画上。");
+
+            // 停用会把着色清回白色；停用期间再改属性（例如导航）又会触发一次画不出来的状态切换
+            root.SetActive(false);
+            selectable.navigation = new Navigation { mode = Navigation.Mode.None };
+            root.SetActive(true);
+
+            Assert.That(graphic.canvasRenderer.GetColor(), Is.EqualTo(normal),
+                "停用期间的状态切换没有画上，重新启用时必须按当前状态重画。");
+        }
+
+        [UnityTest]
         public IEnumerator ExternalPulseRestoresExternalStateAndKeepsOwnership()
         {
             root = new GameObject("external-pulse", typeof(RectTransform));
