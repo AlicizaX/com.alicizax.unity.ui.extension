@@ -287,7 +287,7 @@ namespace UnityEngine.UI
 
         public override Selectable FindSelectableOnLeft()
         {
-            if (navigation.mode == Navigation.Mode.Explicit && navigation.selectOnLeft != null && navigation.selectOnLeft.interactable)
+            if (navigation.mode == Navigation.Mode.Explicit && navigation.selectOnLeft != null && navigation.selectOnLeft.IsInteractable())
             {
                 return navigation.selectOnLeft;
             }
@@ -302,7 +302,7 @@ namespace UnityEngine.UI
 
         public override Selectable FindSelectableOnRight()
         {
-            if (navigation.mode == Navigation.Mode.Explicit && navigation.selectOnRight != null && navigation.selectOnRight.interactable)
+            if (navigation.mode == Navigation.Mode.Explicit && navigation.selectOnRight != null && navigation.selectOnRight.IsInteractable())
             {
                 return navigation.selectOnRight;
             }
@@ -317,7 +317,7 @@ namespace UnityEngine.UI
 
         public override Selectable FindSelectableOnUp()
         {
-            if (navigation.mode == Navigation.Mode.Explicit && navigation.selectOnUp != null && navigation.selectOnUp.interactable)
+            if (navigation.mode == Navigation.Mode.Explicit && navigation.selectOnUp != null && navigation.selectOnUp.IsInteractable())
             {
                 return navigation.selectOnUp;
             }
@@ -332,7 +332,7 @@ namespace UnityEngine.UI
 
         public override Selectable FindSelectableOnDown()
         {
-            if (navigation.mode == Navigation.Mode.Explicit && navigation.selectOnDown != null && navigation.selectOnDown.interactable)
+            if (navigation.mode == Navigation.Mode.Explicit && navigation.selectOnDown != null && navigation.selectOnDown.IsInteractable())
             {
                 return navigation.selectOnDown;
             }

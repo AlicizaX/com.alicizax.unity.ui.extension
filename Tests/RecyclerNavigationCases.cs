@@ -287,5 +287,58 @@ namespace AlicizaX.UI.NavigationTests
                 "没有把焦点交给外部控件时不能吃掉输入，否则 EventSystem 永远离不开列表。");
             Assert.That(navigation.FocusedDataIndex, Is.EqualTo(1));
         }
+
+        [Test]
+        public void NoFocusableDataMakesListNonInteractable()
+        {
+            DataChanged();
+            Assert.That(navigation.IsInteractable(), Is.True);
+            adapter.Count = 0;
+            DataChanged();
+            Assert.That(navigation.IsInteractable(), Is.False, "空列表不得成为导航目标");
+            adapter.Count = 3;
+            DataChanged();
+            Assert.That(navigation.IsInteractable(), Is.True);
+            Assert.That(navigation.HasFocus, Is.True, "重新有数据时焦点就绪，进入列表即可显示");
+
+            navigation.SetFocusFilter(_ => false);
+            Assert.That(navigation.IsInteractable(), Is.False, "全部不可聚焦等同空列表");
+            navigation.SetFocusFilter(null);
+            Assert.That(navigation.IsInteractable(), Is.True);
+        }
+
+        [Test]
+        public void ClearingFocusKeepsListInteractable()
+        {
+            navigation.SetFocus(1, false);
+            navigation.SetFocus(-1, false);
+            Assert.That(navigation.IsInteractable(), Is.True, "清空焦点不等于没有数据，仍可导航进入");
+        }
+
+        [Test]
+        public void SelectedEmptyListDoesNotConsumeInput()
+        {
+            adapter.Count = 0;
+            DataChanged();
+            var exit = ConfigureExit(MoveDirection.Down);
+            eventSystem.SetSelectedGameObject(root);
+            Assert.That(Move(MoveDirection.Down), Is.False, "空列表不得吞掉方向输入");
+            Assert.That(navigation.HandleSubmit(), Is.False);
+            OnMove(MoveDirection.Down);
+            Assert.That(eventSystem.currentSelectedGameObject, Is.SameAs(exit));
+        }
+
+        [Test]
+        public void ExplicitUXNavigationSkipsEmptyList()
+        {
+            var source = new GameObject("source", typeof(RectTransform), typeof(UXButton)).GetComponent<UXButton>();
+            source.transform.SetParent(eventRoot.transform, false);
+            source.navigation = new Navigation { mode = Navigation.Mode.Explicit, selectOnDown = navigation };
+            DataChanged();
+            Assert.That(source.FindSelectableOnDown(), Is.SameAs(navigation));
+            adapter.Count = 0;
+            DataChanged();
+            Assert.That(source.FindSelectableOnDown(), Is.Null, "空列表不可经显式 Select On 进入");
+        }
     }
 }
