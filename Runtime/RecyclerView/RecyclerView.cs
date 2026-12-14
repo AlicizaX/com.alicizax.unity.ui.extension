@@ -137,6 +137,11 @@ namespace AlicizaX.UI
         /// </summary>
         [HideInInspector] [SerializeField] private Scroller scroller;
 
+        /// <summary>
+        /// 列表项动画配置。
+        /// </summary>
+        [HideInInspector] [SerializeField] private ItemAnimationSettings itemAnimation = new ItemAnimationSettings();
+
         #endregion
 
         #region 私有字段
@@ -145,6 +150,11 @@ namespace AlicizaX.UI
         /// 负责创建、回收与查询视图持有者的提供器。
         /// </summary>
         private ViewProvider viewProvider;
+
+        /// <summary>
+        /// 列表项动画引擎，与 <see cref="viewProvider"/> 同时创建。
+        /// </summary>
+        private ItemAnimator itemAnimator;
 
         private bool isValid = true;
         private bool validationErrorLogged;
@@ -439,7 +449,7 @@ namespace AlicizaX.UI
         {
             get
             {
-#if UNITY_EDITOR || DEVELOPMENT_BUILD
+#if UNITY_EDITOR || ENABLE_PROFILER || UNITY_INCLUDE_INSTRUMENTATION
                 return viewProvider?.PoolStats ?? string.Empty;
 #else
                 return string.Empty;
@@ -483,6 +493,13 @@ namespace AlicizaX.UI
         public event Action<bool> OnScrollDraggingChanged;
 
         public event Action<int, float> OnItemResized;
+
+        /// <summary>
+        /// 正在播放的列表项动画全部结束（含被完成、被回收）时触发，只在 LateUpdate 或 <see cref="CompleteItemAnimations"/>（含隐藏时）中触发；
+        /// 换数据时被完成的动画在下一次 LateUpdate 通知。
+        /// </summary>
+        public event Action OnItemAnimationsCompleted;
+
         internal event Action OnLayoutChanged;
 
         #endregion
@@ -519,12 +536,15 @@ namespace AlicizaX.UI
         {
             ProcessPendingScrollbarRatio();
             FlushDeferredWork();
+            TickItemAnimations(itemAnimation.UseUnscaledTime ? Time.unscaledTimeAsDouble : Time.timeAsDouble);
         }
 
         private void OnDisable()
         {
             // 保留 pendingDirty，OnEnable 或下次 LateUpdate 继续处理，避免隐藏期间丢失刷新。
             applyingDeferredRefresh = false;
+            // 隐藏期间不推进时间：进行中的动画直接到终态，重新显示时不会停在半途。
+            CompleteItemAnimations();
             ResetItemPresentation();
         }
 
@@ -556,6 +576,8 @@ namespace AlicizaX.UI
                 }
             }
 
+            // 隐藏期间的结构变化也可能留下幽灵项：先让它们回池，再整体释放。
+            itemAnimator?.CompleteAll();
             layoutManager?.Release();
             viewProvider?.Dispose();
         }
@@ -634,7 +656,7 @@ namespace AlicizaX.UI
             }
 
             validationErrorLogged = true;
-#if UNITY_EDITOR || DEVELOPMENT_BUILD
+#if UNITY_EDITOR || ENABLE_PROFILER || UNITY_INCLUDE_INSTRUMENTATION
             Log.Error(message);
 #endif
         }
@@ -746,6 +768,10 @@ namespace AlicizaX.UI
             }
 
             pendingDirty = DirtyKind.None;
+            itemAnimator.ClearPending();
+            // 换数据不做补位：屏幕上的一切（含仍在退场的幽灵项）立即到终态。随后的重建事务快照为空，自然不播放。
+            // "全部结束"留到下一次 LateUpdate 通知：换数据途中不回调业务代码。
+            itemAnimator.CompleteAll();
             viewProvider.Clear();
             startIndex = 0;
             endIndex = -1;
@@ -799,7 +825,85 @@ namespace AlicizaX.UI
         internal void OnDataSetChanged()
         {
             layoutManager?.InvalidateItemLengths();
+            itemAnimator?.RecordChange(StructureChange.Unknown);
             MarkDirty(DirtyKind.Rebuild);
+        }
+
+        #endregion
+
+        #region 公共方法 - 列表项动画
+
+        /// <summary>
+        /// 列表项动画配置。运行期修改从下一批动画起生效；运行期新开启淡入时，已实例化的列表项只有模板自带 CanvasGroup 才能淡入。
+        /// </summary>
+        public ItemAnimationSettings ItemAnimation => itemAnimation;
+
+        /// <summary>
+        /// 是否有列表项动画正在播放（含延迟中）。
+        /// </summary>
+        public bool IsItemAnimating => itemAnimator != null && itemAnimator.Count > 0;
+
+        /// <summary>
+        /// 正在退场的幽灵项数（删除中、滑出中）。
+        /// </summary>
+        internal int ItemGhostCount => itemAnimator != null ? itemAnimator.GhostCount : 0;
+
+        /// <summary>
+        /// 对当前可见项播放入场。重建被推迟（AfterSettle 拖拽中）时，在那次重建完成时播放。
+        /// </summary>
+        public void PlayAppear()
+        {
+            if (!IsReady || !itemAnimation.Enabled)
+            {
+                return;
+            }
+
+            if (pendingDirty == DirtyKind.Rebuild)
+            {
+                itemAnimator.RequestAppear();
+                return;
+            }
+
+            itemAnimator.BeginUpdate(default, ItemAnimationKind.Appear, 0, int.MaxValue);
+            int visibleCount = viewProvider.VisibleCount;
+            for (int i = 0; i < visibleCount; i++)
+            {
+                ViewHolder viewHolder = viewProvider.GetVisibleViewHolder(i);
+                if (viewHolder != null)
+                {
+                    itemAnimator.Collect(viewHolder);
+                }
+            }
+
+            itemAnimator.EndUpdate(layoutManager.Unit);
+        }
+
+        /// <summary>
+        /// 让所有进行中的列表项动画立即到达终态。
+        /// </summary>
+        public void CompleteItemAnimations()
+        {
+            if (itemAnimator == null)
+            {
+                return;
+            }
+
+            itemAnimator.CompleteAll();
+            if (itemAnimator.ConsumeCompletion())
+            {
+                OnItemAnimationsCompleted?.Invoke();
+            }
+        }
+
+        /// <summary>
+        /// 以给定时间推进列表项动画。LateUpdate 用真实时间调用；测试直接注入时间以获得确定结果。
+        /// </summary>
+        internal void TickItemAnimations(double now)
+        {
+            if (itemAnimator != null && itemAnimator.Tick(now))
+            {
+                OnItemAnimationsCompleted?.Invoke();
+            }
         }
 
         #endregion
@@ -813,7 +917,8 @@ namespace AlicizaX.UI
                 return;
             }
 
-            viewProvider = new ViewProvider(this, templates)
+            itemAnimator = new ItemAnimator(itemAnimation, templates);
+            viewProvider = new ViewProvider(this, templates, itemAnimator)
             {
                 Adapter = RecyclerViewAdapter,
                 LayoutManager = layoutManager
@@ -861,6 +966,8 @@ namespace AlicizaX.UI
             DirtyKind dirty = pendingDirty;
             pendingDirty = DirtyKind.None;
             applyingDeferredRefresh = true;
+            // 挂起的入场/插入在这次重建里播放，挂起的结构变化在这次重建里补位；布局刷新带出的项不播放。
+            itemAnimator.BeginDeferredUpdate();
             try
             {
                 ApplyLayoutNow();
@@ -871,7 +978,7 @@ namespace AlicizaX.UI
                 }
 
                 UpdateVisibleRange();
-                layoutManager.DoItemAnimation();
+                layoutManager.ApplyScrollEffect();
                 layoutManager.UpdateLayout();
             }
             finally
@@ -879,6 +986,7 @@ namespace AlicizaX.UI
                 applyingDeferredRefresh = false;
                 // 绑定/测量里抛出的异常不能把批次计数闩死，否则后续刷新全部失效。
                 measurementBatchDepth = 0;
+                itemAnimator.EndUpdate(layoutManager.Unit);
             }
         }
 
@@ -897,6 +1005,7 @@ namespace AlicizaX.UI
                 // 内容尺寸变化后夹回合法区间；Loop 再锚回中段：SetList / Reset 会把位置留在虚拟区间首圈，且不经过滚动回调。
                 scroller.Position = ClampScrollTarget(scroller.Position);
                 scroller.ShiftPosition(GetLoopReanchorShift(scroller.Position));
+                itemAnimator.SyncScroll();
             }
 
             viewProvider.PreparePool();
@@ -964,7 +1073,7 @@ namespace AlicizaX.UI
                 layoutManager.UpdateLayout();
             }
 
-            layoutManager.DoItemAnimation();
+            layoutManager.ApplyScrollEffect();
             viewProvider.ValidateInvariants();
         }
 
@@ -984,7 +1093,7 @@ namespace AlicizaX.UI
                     continue;
                 }
 
-                viewHolder.RectTransform.localScale = Vector3.one;
+                viewHolder.SetEffectScale(1f);
             }
         }
 
@@ -1196,20 +1305,35 @@ namespace AlicizaX.UI
                 return;
             }
 
-            float shift = GetLoopReanchorShift(position);
-            if (shift != 0f)
-            {
-                scroller.ShiftPosition(shift);
-                position += shift;
-                PublishVisibleLayout();
-            }
+            // 滚动回调只来自视觉滚动（补偿写入不触发回调），幽灵项跟着内容走。
+            itemAnimator.FollowScroll(position);
 
-            bool fullRefreshed = UpdateVisibleRange();
-            layoutManager.UpdateLayout();
-            UpdateScrollbarValue(position);
-            if (!fullRefreshed)
+            // 只有滚动运动（拖拽、惯性、平滑滚动、滚轮）带进视口的项算"滚动进入"；跳转、锚点恢复、夹取带出的不算。
+            // 嵌套在 flush/结构变化里的滚动回调并入外层批次，由外层决定。
+            bool scrollIn = (scroller.IsDragging || scroller.IsMoving) && itemAnimator.Allows(ItemAnimationTriggers.ScrollIn);
+            itemAnimator.BeginUpdate(default, ItemAnimationKind.ScrollIn, 0, scrollIn ? int.MaxValue : 0);
+            try
             {
-                layoutManager.DoItemAnimation();
+                float shift = GetLoopReanchorShift(position);
+                if (shift != 0f)
+                {
+                    scroller.ShiftPosition(shift);
+                    position += shift;
+                    itemAnimator.SyncScroll();
+                    PublishVisibleLayout();
+                }
+
+                bool fullRefreshed = UpdateVisibleRange();
+                layoutManager.UpdateLayout();
+                UpdateScrollbarValue(position);
+                if (!fullRefreshed)
+                {
+                    layoutManager.ApplyScrollEffect();
+                }
+            }
+            finally
+            {
+                itemAnimator.EndUpdate(layoutManager.Unit);
             }
 
             OnScrollValueChanged?.Invoke(position);
@@ -1447,7 +1571,7 @@ namespace AlicizaX.UI
             startIndex = targetStart;
             endIndex = targetEnd;
             EndMeasurementBatch();
-            layoutManager.DoItemAnimation();
+            layoutManager.ApplyScrollEffect();
         }
 
         /// <summary>
@@ -1723,46 +1847,58 @@ namespace AlicizaX.UI
             // 因此只记录"首条可见项"的渲染坐标（顶边），改完把它顶回原位。
             bool hasAnchor = TryCaptureAxisAnchor(out int anchorDataIndex, out float anchorTop);
             bool stickToEnd = IsPinnedToEnd();
+            bool variableLength = layoutManager.VariableItemLengthEnabled;
 
-            BeginMeasurementBatch();
-            int rebound = viewProvider.RebindVisibleDataRange(startDataIndex, count);
-            EndMeasurementBatch();
-
-            if (layoutManager.VariableItemLengthEnabled)
+            // 变长改高会挪动其后的项：整段是一次结构事务，留在屏幕上的项从旧位置补位。定长只是重绑，不会挪动。
+            itemAnimator.BeginUpdate(variableLength ? StructureChange.Resized(startDataIndex, count) : default,
+                ItemAnimationKind.Appear, 0, 0);
+            try
             {
-                // 命中可见项时，测量里的 RefreshOffsetTable 会先按"声明长度"把表修好，
-                // ReplaceLength 因此返回 false（认为没变化），测量批就不会发布布局 ——
-                // 内容高度与可见项位置会停留在旧值（改高首条"没反应"就是这个）。
-                // 声明长度是权威值，这里统一失效并重新发布一次布局。
-                bool declaresLength = RecyclerViewAdapter != null &&
-                                      RecyclerViewAdapter.TryGetDeclaredLength(startDataIndex, out float declared) &&
-                                      declared > 0f;
-                if (rebound <= 0 || declaresLength)
-                {
-                    layoutManager.InvalidateItemLengths();
-                }
+                BeginMeasurementBatch();
+                int rebound = viewProvider.RebindVisibleDataRange(startDataIndex, count);
+                EndMeasurementBatch();
 
-                ApplyLayoutNow();
-                layoutManager.UpdateLayout();
-
-                if (stickToEnd)
+                if (variableLength)
                 {
-                    scroller.Position = scroller.MaxPosition;
-                }
-                else if (hasAnchor && TryGetAxisAnchorTop(anchorDataIndex, out float currentTop))
-                {
-                    float delta = anchorTop - currentTop;
-                    if (!Mathf.Approximately(delta, 0f))
+                    // 命中可见项时，测量里的 RefreshOffsetTable 会先按"声明长度"把表修好，
+                    // ReplaceLength 因此返回 false（认为没变化），测量批就不会发布布局 ——
+                    // 内容高度与可见项位置会停留在旧值（改高首条"没反应"就是这个）。
+                    // 声明长度是权威值，这里统一失效并重新发布一次布局。
+                    bool declaresLength = RecyclerViewAdapter != null &&
+                                          RecyclerViewAdapter.TryGetDeclaredLength(startDataIndex, out float declared) &&
+                                          declared > 0f;
+                    if (rebound <= 0 || declaresLength)
                     {
-                        scroller.Position = ClampScrollTarget(scroller.Position + delta);
+                        layoutManager.InvalidateItemLengths();
                     }
+
+                    ApplyLayoutNow();
+                    layoutManager.UpdateLayout();
+
+                    if (stickToEnd)
+                    {
+                        scroller.Position = scroller.MaxPosition;
+                    }
+                    else if (hasAnchor && TryGetAxisAnchorTop(anchorDataIndex, out float currentTop))
+                    {
+                        float delta = anchorTop - currentTop;
+                        if (!Mathf.Approximately(delta, 0f))
+                        {
+                            scroller.Position = ClampScrollTarget(scroller.Position + delta);
+                        }
+                    }
+
+                    itemAnimator.SyncScroll();
+                    UpdateVisibleRange();
+                    layoutManager.UpdateLayout();
                 }
 
-                UpdateVisibleRange();
-                layoutManager.UpdateLayout();
+                return rebound;
             }
-
-            return rebound;
+            finally
+            {
+                itemAnimator.EndUpdate(layoutManager.Unit);
+            }
         }
 
         /// <summary>记录当前首条可见项的数据索引与主轴"顶边"渲染坐标（不读偏移表）。</summary>
@@ -1803,7 +1939,7 @@ namespace AlicizaX.UI
         private float AxisTop(ViewHolder holder)
         {
             RectTransform rect = holder.RectTransform;
-            Vector2 position = rect.anchoredPosition;
+            Vector3 position = holder.LayoutPosition;
             if (direction == Direction.Vertical)
             {
                 return position.y + rect.rect.height * 0.5f;
@@ -2052,6 +2188,7 @@ namespace AlicizaX.UI
 
             // 顺序变化无法用索引平移表达，交给统一的重建刷新。
             layoutManager.InvalidateItemLengths();
+            itemAnimator.RecordChange(StructureChange.Unknown);
             MarkDirty(DirtyKind.Rebuild);
         }
 
@@ -2072,44 +2209,52 @@ namespace AlicizaX.UI
                 layoutManager.InvalidateItemLengths();
             }
 
+            StructureChange change = inserted ? StructureChange.Inserted(index, count) : StructureChange.Removed(index, count);
             if (ShouldDeferRefresh)
             {
                 // AfterSettle：拖拽/惯性期间不做重建，落定后由唯一 flush 处理。
+                itemAnimator.RecordChange(change);
                 MarkDirty(DirtyKind.Rebuild);
                 return;
             }
 
-            VisualAnchor anchor = CaptureVisualAnchor();
-            if (inserted && index >= RecyclerViewAdapter.GetItemCount() - count && IsPinnedToEnd())
+            // 已有挂起变化时本次并入挂起记录，由 flush 的重建统一播放；否则本次增量就是一次结构事务，插入项在其中入场。
+            bool merged = itemAnimator.MergeIntoPending(change);
+            bool animateInsert = inserted && !merged && itemAnimator.Allows(ItemAnimationTriggers.Insert);
+            itemAnimator.BeginUpdate(merged ? default : change, ItemAnimationKind.Insert, index, animateInsert ? count : 0);
+            try
             {
-                anchor.StickToEnd = true;
-            }
+                VisualAnchor anchor = CaptureVisualAnchor();
+                AdjustAnchorForStructureChange(ref anchor, index, count, inserted);
+                if (!CanShiftVisibleHolders())
+                {
+                    ApplyLayoutNow();
+                    RebuildVisibleHolders();
+                    RestoreVisualAnchor(anchor, true);
+                    return;
+                }
 
-            AdjustAnchorForStructureChange(ref anchor, index, count, inserted);
-            if (IsLoopingAdapter())
-            {
-                ApplyLayoutNow();
-                RebuildVisibleHolders();
+                if (inserted)
+                {
+                    ApplyInsertedHolders(index, count);
+                }
+                else
+                {
+                    ApplyRemovedHolders(index, count);
+                }
+
                 RestoreVisualAnchor(anchor, true);
-                return;
             }
-
-            if (inserted)
+            finally
             {
-                ApplyInsertedHolders(index, count);
+                itemAnimator.EndUpdate(layoutManager.Unit);
             }
-            else
-            {
-                ApplyRemovedHolders(index, count);
-            }
-
-            RestoreVisualAnchor(anchor, true);
         }
 
         private void ApplyInsertedHolders(int index, int count)
         {
             ApplyLayoutNow();
-            if (viewProvider.VisibleCount <= 0 || endIndex < startIndex || layoutManager.Unit > 1)
+            if (viewProvider.VisibleCount <= 0 || endIndex < startIndex)
             {
                 RebuildVisibleHolders();
                 return;
@@ -2226,9 +2371,15 @@ namespace AlicizaX.UI
             return IsReady ? viewProvider.FindFirstVisible() : null;
         }
 
+        /// <summary>
+        /// 是否贴在末尾：贴底时结构变化、改高、测量后都保持末尾可见（聊天停在最新消息），否则锚定首个可见项。
+        /// 内容不超过视口时起点即终点，此时按起点处理：列表从没滚动过，不能因为一次插入、改高让内容溢出就滚到底。
+        /// 公开的 <see cref="IsAtEnd"/> 仍回答"末尾是否可见"，需要新消息贴底的调用方据此显式 <see cref="StickToEnd"/>。
+        /// 这条规则只在这里定义一次。
+        /// </summary>
         private bool IsPinnedToEnd()
         {
-            return scroller != null && scroller.Position >= scroller.MaxPosition - 0.5f;
+            return IsAtEnd && scroller.MaxPosition > 0.5f;
         }
 
         private static void AdjustAnchorForStructureChange(ref VisualAnchor anchor, int index, int count, bool inserted)
@@ -2282,6 +2433,7 @@ namespace AlicizaX.UI
             if (!Mathf.Approximately(scroller.Position, target))
             {
                 scroller.Position = target;
+                itemAnimator.SyncScroll();
             }
 
             if (updateVisibleRange)
@@ -2291,16 +2443,19 @@ namespace AlicizaX.UI
             }
         }
 
+        /// <summary>
+        /// 结构增量能否就地平移可见项（<see cref="ApplyInsertedHolders"/> / <see cref="ApplyRemovedHolders"/>）：
+        /// 平移要求布局索引与数据索引一一对应（非 Loop 适配器、非环绕布局），且每组恰好一项（网格平移 count 会打乱行对齐，
+        /// 可见区间按组增删时会留下孤儿项并重复绑定）。不满足时整段重建。这条规则只在这里定义一次。
+        /// </summary>
+        private bool CanShiftVisibleHolders()
+        {
+            return layoutManager.Unit <= 1 && !layoutManager.UsesVirtualLayoutRange && !IsLoopingAdapter();
+        }
+
         internal bool IsLoopingAdapter()
         {
-            if (RecyclerViewAdapter == null)
-            {
-                return false;
-            }
-
-            int realCount = RecyclerViewAdapter.GetRealCount();
-            int itemCount = RecyclerViewAdapter.GetItemCount();
-            return realCount > 0 && itemCount != realCount;
+            return LoopVirtualRange.IsLooping(RecyclerViewAdapter);
         }
 
         internal void NotifyLayoutChanged()

@@ -1,3 +1,4 @@
+using Cysharp.Text;
 using UnityEngine;
 
 namespace AlicizaX.UI
@@ -9,11 +10,15 @@ namespace AlicizaX.UI
     {
         private readonly ViewHolder[] templates;
         private readonly Transform parent;
+        private readonly ItemAnimator animator;
+        private readonly bool[] canvasGroupWarned;
 
-        public ViewHolderFactory(ViewHolder[] templates, Transform parent)
+        public ViewHolderFactory(ViewHolder[] templates, Transform parent, ItemAnimator animator)
         {
             this.templates = templates;
             this.parent = parent;
+            this.animator = animator;
+            canvasGroupWarned = new bool[templates.Length];
         }
 
         public ViewHolder Create(int templateId)
@@ -25,7 +30,17 @@ namespace AlicizaX.UI
             }
 
             ViewHolder holder = Object.Instantiate(source, parent);
-            ResetTransform(holder);
+            // CanvasGroup 只在实例化（池预热）时准备，动画热路径永远不会 AddComponent。
+            // 运行时补上后每个模板只报一次，提示在模板上预先挂好。
+            if (holder.CacheCanvasGroup(animator.RequiresCanvasGroup(templateId)) && !canvasGroupWarned[templateId])
+            {
+                canvasGroupWarned[templateId] = true;
+                Log.Warning(ZString.Format(
+                    "RecyclerView template '{0}' has no CanvasGroup on its root but its item animations need one (fade, reflow or remove); one was added at runtime. Add it to the template.",
+                    source.name));
+            }
+
+            holder.ResetPresentation();
             return holder;
         }
 
@@ -47,16 +62,8 @@ namespace AlicizaX.UI
         /// </summary>
         public void Reset(ViewHolder holder)
         {
-            ResetTransform(holder);
+            holder.ResetPresentation();
             holder.SetPooledVisible(false);
-        }
-
-        private static void ResetTransform(ViewHolder holder)
-        {
-            RectTransform rectTransform = holder.RectTransform;
-            rectTransform.anchoredPosition3D = Vector3.zero;
-            rectTransform.localRotation = Quaternion.identity;
-            rectTransform.localScale = Vector3.one;
         }
     }
 }

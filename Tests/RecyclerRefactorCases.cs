@@ -341,7 +341,8 @@ namespace AlicizaX.UI.NavigationTests
             var templateObject = Track(new GameObject("pool-template", typeof(RectTransform)));
             template = templateObject.AddComponent<CountingItem>();
             templateObject.SetActive(false);
-            return new ViewHolderPool(new ViewHolderFactory(new[] { template }, null), 1);
+            ViewHolder[] templates = { template };
+            return new ViewHolderPool(new ViewHolderFactory(templates, null, new ItemAnimator(new ItemAnimationSettings(), templates)), 1);
         }
 
         [Test]

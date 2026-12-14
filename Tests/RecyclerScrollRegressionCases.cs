@@ -380,6 +380,81 @@ namespace AlicizaX.UI.NavigationTests
             Assert.That(end, Is.EqualTo(17));
         }
 
+        /// <summary>
+        /// 内容不超过视口时起点即终点，列表必须按"停在起点"处理：插入、追加、改高让内容溢出后仍停在顶部。
+        /// 旧规则把这种状态当成贴底，任何一次变化都会把列表滚到底。
+        /// </summary>
+        [Test]
+        public void ChangesToContentThatFitsKeepTheStart()
+        {
+            var layoutManager = new LinearLayoutManager { VariableItemLength = true };
+            RecyclerViewFixture target = CreateFixture(layoutManager, 56f);
+            Scroller targetScroller = AttachScroller(target);
+            RecyclerView view = target.View;
+            view.Padding = new Vector2(PaddingX, PaddingY);
+            view.Spacing = new Vector2(0f, 12f);
+            var adapter = fixture.Bind(new Adapter<ScrollProbeData>(view));
+
+            void AssertStaysAtStart(string change, Action apply)
+            {
+                // 8 项：8 × 56 + 7 × 12 + 2 × 12 = 556，不超过 600 的视口。
+                List<ScrollProbeData> data = BuildData(8, 56f);
+                adapter.SetList(data);
+                Assert.That(targetScroller.MaxPosition, Is.Zero, change + "：前置条件，内容不超过视口。");
+
+                apply();
+
+                Assert.That(targetScroller.MaxPosition, Is.GreaterThan(0f), change + "：前置条件，变化后内容溢出。");
+                Assert.That(targetScroller.Position, Is.Zero.Within(0.5f),
+                    change + "：内容原本不超过视口，变化后必须停在顶部。" + Describe(layoutManager, targetScroller, adapter));
+                Assert.That(view.TryGetVisibleRange(out int start, out _), Is.True);
+                Assert.That(start, Is.Zero, change + "：首项必须仍然可见。");
+            }
+
+            AssertStaysAtStart("中间插入", () => adapter.Insert(3, new ScrollProbeData { DeclaredLength = 56f }));
+            AssertStaysAtStart("末尾追加", () => adapter.Add(new ScrollProbeData { DeclaredLength = 56f }));
+            AssertStaysAtStart("改高", () =>
+            {
+                adapter.GetData(2).DeclaredLength = 200f;
+                adapter.NotifyItemChanged(2, true);
+            });
+        }
+
+        /// <summary>
+        /// 真正滚到末尾（有滚动范围且位于最大值）时，追加、删除首项、末项改高后都要继续贴底。
+        /// </summary>
+        [Test]
+        public void ChangesWhileScrolledToTheEndKeepTheEnd()
+        {
+            var layoutManager = new LinearLayoutManager { VariableItemLength = true };
+            RecyclerViewFixture target = CreateFixture(layoutManager, 56f);
+            Scroller targetScroller = AttachScroller(target);
+            RecyclerView view = target.View;
+            view.Padding = new Vector2(PaddingX, PaddingY);
+            view.Spacing = new Vector2(0f, 12f);
+            var adapter = fixture.Bind(new Adapter<ScrollProbeData>(view));
+            adapter.SetList(BuildData(20, 56f));
+            view.StickToEnd();
+            Assert.That(targetScroller.MaxPosition, Is.GreaterThan(0f), "前置条件：内容超出视口。");
+
+            void AssertStaysAtEnd(string change)
+            {
+                Assert.That(targetScroller.Position, Is.EqualTo(targetScroller.MaxPosition).Within(0.5f),
+                    change + "：贴底时变化后必须仍在末尾。" + Describe(layoutManager, targetScroller, adapter));
+                Assert.That(view.TryGetVisibleRange(out _, out int end), Is.True);
+                Assert.That(end, Is.EqualTo(adapter.GetItemCount() - 1), change + "：最后一项必须可见。");
+            }
+
+            adapter.Add(new ScrollProbeData { DeclaredLength = 56f });
+            AssertStaysAtEnd("追加");
+            adapter.RemoveAt(0);
+            AssertStaysAtEnd("删除首项");
+            int last = adapter.GetItemCount() - 1;
+            adapter.GetData(last).DeclaredLength = 200f;
+            adapter.NotifyItemChanged(last, true);
+            AssertStaysAtEnd("末项改高");
+        }
+
         // -----------------------------------------------------------------------------------------
         // Mixed：MixedLayoutManager + variableItemLength + 3 模板
         // -----------------------------------------------------------------------------------------

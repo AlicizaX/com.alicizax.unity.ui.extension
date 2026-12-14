@@ -60,7 +60,11 @@ namespace AlicizaX.UI
             set => SetData(value);
         }
 
-        public void SetData(List<TData> data, ListScrollPolicy scrollPolicy = ListScrollPolicy.KeepAnchor)
+        /// <summary>
+        /// 替换数据并刷新。<paramref name="appear"/> 为 <see cref="ListAppear.Play"/> 时随后播放入场；
+        /// SetData 常被当作刷新复用，所以默认不播放。
+        /// </summary>
+        public void SetData(List<TData> data, ListScrollPolicy scrollPolicy = ListScrollPolicy.KeepAnchor, ListAppear appear = ListAppear.None)
         {
             _datas = data ?? emptyList;
             if (ReferenceEquals(_datas, emptyList))
@@ -69,7 +73,32 @@ namespace AlicizaX.UI
             }
 
             _adapter.SetList(_datas, scrollPolicy);
+            if (appear == ListAppear.Play)
+            {
+                _recyclerView.PlayAppear();
+            }
         }
+
+        /// <summary>
+        /// 对当前可见项重播入场。
+        /// </summary>
+        public void PlayAppear()
+        {
+            _recyclerView.PlayAppear();
+        }
+
+        /// <summary>
+        /// 让所有进行中的列表项动画立即到达终态。
+        /// </summary>
+        public void CompleteItemAnimations()
+        {
+            _recyclerView.CompleteItemAnimations();
+        }
+
+        /// <summary>
+        /// 是否有列表项动画正在播放（含延迟中）。
+        /// </summary>
+        public bool IsItemAnimating => _recyclerView.IsItemAnimating;
 
         public TData GetItem(int index)
         {
@@ -301,6 +330,15 @@ namespace AlicizaX.UI
                     _recyclerView.OnItemResized -= value;
                 }
             }
+        }
+
+        /// <summary>
+        /// 当正在播放的列表项动画全部结束时触发。
+        /// </summary>
+        public event Action ItemAnimationsCompleted
+        {
+            add => _recyclerView.OnItemAnimationsCompleted += value;
+            remove => _recyclerView.OnItemAnimationsCompleted -= value;
         }
 
         /// <summary>

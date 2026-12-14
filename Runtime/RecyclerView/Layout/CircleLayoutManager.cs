@@ -25,6 +25,11 @@ namespace AlicizaX.UI
 
         public override bool UsesVirtualLayoutRange => true;
 
+        /// <summary>
+        /// 位置是旋转角度而不是沿轴平移，幽灵项无法跟随，结构变化保持瞬时。
+        /// </summary>
+        public override bool SupportsStructureAnimations => false;
+
         public CircleLayoutManager()
         {
         }
@@ -51,9 +56,9 @@ namespace AlicizaX.UI
             return Vector2.zero;
         }
 
-        public override void Layout(ViewHolder viewHolder, int index)
+        protected override Vector3 GetRenderPosition(int index, ViewHolder viewHolder)
         {
-            viewHolder.RectTransform.anchoredPosition3D = CalculatePosition(index);
+            return CalculatePosition(index);
         }
 
         public override Vector2 CalculatePosition(int index)
@@ -159,7 +164,7 @@ namespace AlicizaX.UI
             return GetNearestWrappedLayoutIndex(WrapIndex(dataIndex, itemCount), PositionToIndex(nearPosition), itemCount);
         }
 
-        public override void DoItemAnimation()
+        public override void ApplyScrollEffect()
         {
             int visibleCount = viewProvider.VisibleCount;
             for (int i = 0; i < visibleCount; i++)
@@ -179,7 +184,7 @@ namespace AlicizaX.UI
                 float scale = delta < step ? (1.4f - delta / step) : 1;
                 scale = Mathf.Max(scale, 1);
 
-                viewHolder.RectTransform.localScale = Vector3.one * scale;
+                viewHolder.SetEffectScale(scale);
             }
         }
 

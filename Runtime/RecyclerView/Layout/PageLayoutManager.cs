@@ -125,7 +125,7 @@ namespace AlicizaX.UI
             return Mathf.Clamp(Mathf.RoundToInt((position - AxisPadding) / len), 0, itemCount - 1);
         }
 
-        public override void DoItemAnimation()
+        public override void ApplyScrollEffect()
         {
             int visibleCount = viewProvider.VisibleCount;
             for (int i = 0; i < visibleCount; i++)
@@ -136,11 +136,12 @@ namespace AlicizaX.UI
                     continue;
                 }
 
-                float viewPos = direction == Direction.Vertical ? -viewHolder.RectTransform.anchoredPosition.y : viewHolder.RectTransform.anchoredPosition.x;
+                Vector3 layoutPosition = viewHolder.LayoutPosition;
+                float viewPos = direction == Direction.Vertical ? -layoutPosition.y : layoutPosition.x;
                 float scale = 1 - Mathf.Min(Mathf.Abs(viewPos) * scaleFalloff, 1f);
                 scale = Mathf.Max(scale, minScale);
 
-                viewHolder.RectTransform.localScale = Vector3.one * scale;
+                viewHolder.SetEffectScale(scale);
             }
         }
     }

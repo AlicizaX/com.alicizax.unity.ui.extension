@@ -23,6 +23,10 @@ namespace AlicizaX.UI.NavigationTests
             root = null;
         }
 
+        // Graphic 基类只要求 RectTransform（com.unity.ugui 1.0.0 起），CanvasRenderer 由 Image/RawImage/Text 各自声明。
+        // 不声明时编辑器里 GetComponent 返回伪 null，Graphic.canvasRenderer 的 ReferenceEquals 判空会把它缓存下来，
+        // 永远不会补挂 CanvasRenderer，着色也就无处可画。
+        [RequireComponent(typeof(CanvasRenderer))]
         private sealed class RecordingGraphic : Graphic
         {
             public int Fades;

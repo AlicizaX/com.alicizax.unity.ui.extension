@@ -99,6 +99,14 @@ namespace AlicizaX.UI
             return 0;
         }
 
+        /// <summary>
+        /// 数据对象本身就是身份：同一引用即同一条数据。
+        /// </summary>
+        public virtual object GetItemIdentity(int index)
+        {
+            return TryGetBindData(index, out T data) ? data : null;
+        }
+
         public virtual bool TryGetDeclaredLength(int index, out float length)
         {
             if (TryGetBindData(index, out T data) &&

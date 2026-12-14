@@ -561,31 +561,22 @@ namespace UnityEngine.UI
 
         private void BuildMesh(VertexHelper toFill)
         {
-#if UNITY_EDITOR || DEVELOPMENT_BUILD
+            // Profiler.BeginSample/EndSample 自带 [Conditional("ENABLE_PROFILER")]，不需要再包 #if。
             UnityEngine.Profiling.Profiler.BeginSample(ProfilerPopulateMesh);
-#endif
             switch (type)
             {
                 case Type.Simple:
                     if (!useSpriteMesh)
                     {
-#if UNITY_EDITOR || DEVELOPMENT_BUILD
                         UnityEngine.Profiling.Profiler.BeginSample(ProfilerGenerateSimpleSprite);
-#endif
                         GenerateSimpleSprite(toFill, preserveAspect);
-#if UNITY_EDITOR || DEVELOPMENT_BUILD
                         UnityEngine.Profiling.Profiler.EndSample();
-#endif
                     }
                     else
                     {
-#if UNITY_EDITOR || DEVELOPMENT_BUILD
                         UnityEngine.Profiling.Profiler.BeginSample(ProfilerGenerateSprite);
-#endif
                         GenerateSprite(toFill, preserveAspect);
-#if UNITY_EDITOR || DEVELOPMENT_BUILD
                         UnityEngine.Profiling.Profiler.EndSample();
-#endif
                     }
 
                     break;
@@ -599,9 +590,7 @@ namespace UnityEngine.UI
                     GenerateFilledSprite(toFill, preserveAspect);
                     break;
             }
-#if UNITY_EDITOR || DEVELOPMENT_BUILD
             UnityEngine.Profiling.Profiler.EndSample();
-#endif
 
             m_WorkRect = GetDrawPixelAdjustedRect();
 

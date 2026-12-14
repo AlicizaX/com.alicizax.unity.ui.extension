@@ -13,6 +13,12 @@ namespace AlicizaX.UI
 
         int GetTemplateId(int index);
 
+        /// <summary>
+        /// 第 index 项的数据身份（通常就是数据对象本身），null 表示不可识别。
+        /// 结构变化（移动、排序、增删）后列表按身份认出"还是那条数据"，复用实例并从旧位置滑过去。
+        /// </summary>
+        object GetItemIdentity(int index);
+
         bool TryGetDeclaredLength(int index, out float length);
 
         void OnBindViewHolder(ViewHolder viewHolder, int index);

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using AlicizaX.Editor.UIToolkit;
 using AlicizaX.UI;
+using AlicizaX.UI.Runtime;
 using UnityEditor;
 using UnityEditor.UIElements;
 using UnityEngine;
@@ -73,6 +74,7 @@ namespace AlicizaX.UI.Editor
         private SerializedProperty _templates;
         private SerializedProperty _scrollbarVisibility;
         private SerializedProperty _scrollbar;
+        private SerializedProperty _itemAnimation;
 
         #endregion
 
@@ -88,6 +90,10 @@ namespace AlicizaX.UI.Editor
         private VisualElement _runtimeContent;
         private AlicizaRow _snapDurationRow;
         private AlicizaRow _decelerationRow;
+        private VisualElement _reflowSection;
+        private VisualElement _removeSection;
+        private AlicizaRow _maxGhostsRow;
+        private AlicizaRow _animationPreviewRow;
         private AlicizaFoldoutCard _runtimeCard;
         private AlicizaEnumField _layoutTypeField;
         private AlicizaEnumField _scrollerTypeField;
@@ -165,6 +171,7 @@ namespace AlicizaX.UI.Editor
             _templates = serializedObject.FindProperty("templates");
             _scrollbarVisibility = serializedObject.FindProperty("scrollbarVisibility");
             _scrollbar = serializedObject.FindProperty("scrollbar");
+            _itemAnimation = serializedObject.FindProperty("itemAnimation");
         }
 
         private void EnsureProperties()
@@ -204,6 +211,7 @@ namespace AlicizaX.UI.Editor
             BuildBaseSettingsPanel(root);
             BuildScrollerPanel(root);
             BuildTemplatesPanel(root);
+            BuildItemAnimationPanel(root);
 
             _lastEditMode = !Application.isPlaying;
             _hasEditModeState = true;
@@ -400,6 +408,156 @@ namespace AlicizaX.UI.Editor
             RebuildTemplatesList();
         }
 
+        private void BuildItemAnimationPanel(VisualElement root)
+        {
+            if (_itemAnimation == null)
+            {
+                return;
+            }
+
+            AlicizaPanel panel = AlicizaEditorUI.CreatePanel(null);
+            root.Add(panel);
+
+            AlicizaSection section = AlicizaEditorUI.CreateStaticSection("Item Animation");
+            panel.Body.Add(section);
+            VisualElement body = section.Body;
+
+            AddTrackedPropertyRow(body, "Enabled", _itemAnimation.FindPropertyRelative(nameof(ItemAnimationSettings.Enabled)));
+            AddTrackedPropertyRow(body, "Unscaled Time", _itemAnimation.FindPropertyRelative(nameof(ItemAnimationSettings.UseUnscaledTime)));
+
+            AddSubHeader(body, "Appear");
+            AddTransitionRows(body, _itemAnimation.FindPropertyRelative(nameof(ItemAnimationSettings.Appear)));
+
+            AddSubHeader(body, "Stagger");
+            SerializedProperty stagger = _itemAnimation.FindPropertyRelative(nameof(ItemAnimationSettings.Stagger));
+            AddTrackedPropertyRow(body, "Order", stagger.FindPropertyRelative(nameof(ItemStagger.Order)));
+            AddTrackedPropertyRow(body, "Start Delay", stagger.FindPropertyRelative(nameof(ItemStagger.StartDelay)));
+            AddTrackedPropertyRow(body, "Line Interval", stagger.FindPropertyRelative(nameof(ItemStagger.LineInterval)));
+            AddTrackedPropertyRow(body, "Cross Interval", stagger.FindPropertyRelative(nameof(ItemStagger.CrossInterval)));
+            AddTrackedPropertyRow(body, "Jitter", stagger.FindPropertyRelative(nameof(ItemStagger.Jitter)));
+            AddTrackedPropertyRow(body, "Max Spread", stagger.FindPropertyRelative(nameof(ItemStagger.MaxSpread)));
+
+            AddSubHeader(body, "Triggers");
+            SerializedProperty triggers = _itemAnimation.FindPropertyRelative(nameof(ItemAnimationSettings.Triggers));
+            AddTriggerToggle(body, "Insert", triggers, ItemAnimationTriggers.Insert);
+            AddTriggerToggle(body, "Scroll In", triggers, ItemAnimationTriggers.ScrollIn);
+            AddTriggerToggle(body, "Reflow", triggers, ItemAnimationTriggers.Reflow);
+            AddTriggerToggle(body, "Remove", triggers, ItemAnimationTriggers.Remove);
+
+            // 结构动画的参数只在对应触发项打开时显示。
+            _reflowSection = new VisualElement();
+            body.Add(_reflowSection);
+            AddSubHeader(_reflowSection, "Reflow");
+            AddTrackedPropertyRow(_reflowSection, "Duration", _itemAnimation.FindPropertyRelative(nameof(ItemAnimationSettings.ReflowDuration)));
+            AddEaseRows(
+                _reflowSection,
+                _itemAnimation.FindPropertyRelative(nameof(ItemAnimationSettings.ReflowEase)),
+                _itemAnimation.FindPropertyRelative(nameof(ItemAnimationSettings.ReflowCurve)));
+
+            _removeSection = new VisualElement();
+            body.Add(_removeSection);
+            AddSubHeader(_removeSection, "Remove");
+            AddTransitionRows(_removeSection, _itemAnimation.FindPropertyRelative(nameof(ItemAnimationSettings.Remove)));
+
+            _maxGhostsRow = AddTrackedPropertyRow(body, "Max Ghosts", _itemAnimation.FindPropertyRelative(nameof(ItemAnimationSettings.MaxGhosts)));
+            RefreshTriggerSections(triggers.intValue);
+
+            _animationPreviewRow = AlicizaEditorUI.AddRow(body, "Preview", null);
+            Button playButton = AlicizaEditorUI.CreateTextButton("Play Appear", "Play the appear animation on the visible items.", AlicizaButtonTone.Accent);
+            playButton.clicked += OnPreviewAppearClicked;
+            _animationPreviewRow.Content.Add(playButton);
+            Button completeButton = AlicizaEditorUI.CreateTextButton("Complete", "Jump every running item animation to its end state.");
+            completeButton.clicked += OnCompleteItemAnimationsClicked;
+            _animationPreviewRow.Content.Add(completeButton);
+            SetRowVisible(_animationPreviewRow, Application.isPlaying);
+        }
+
+        private AlicizaRow AddTrackedPropertyRow(VisualElement parent, string caption, SerializedProperty property)
+        {
+            AlicizaRow row = AlicizaEditorUI.AddPropertyRow(parent, caption, property);
+            TrackSettingsChanges(row != null ? row.Content : null);
+            return row;
+        }
+
+        /// <summary>
+        /// Triggers 是 [Flags]：每一位单独一个开关，单选的枚举下拉表达不了组合。
+        /// </summary>
+        private void AddTriggerToggle(VisualElement parent, string caption, SerializedProperty triggers, ItemAnimationTriggers flag)
+        {
+            var toggle = new AlicizaPillToggle();
+            toggle.AddToClassList("alicia-control");
+            toggle.SetValueWithoutNotify((triggers.intValue & (int)flag) != 0);
+            toggle.RegisterValueChangedCallback(evt =>
+            {
+                triggers.intValue = evt.newValue ? triggers.intValue | (int)flag : triggers.intValue & ~(int)flag;
+                RefreshTriggerSections(triggers.intValue);
+                OnSettingsChanged();
+            });
+            AlicizaEditorUI.AddRow(parent, caption, toggle);
+        }
+
+        private void RefreshTriggerSections(int triggers)
+        {
+            bool reflow = (triggers & (int)ItemAnimationTriggers.Reflow) != 0;
+            bool remove = (triggers & (int)ItemAnimationTriggers.Remove) != 0;
+            SetRowVisible(_reflowSection, reflow);
+            SetRowVisible(_removeSection, remove);
+            SetRowVisible(_maxGhostsRow, reflow || remove);
+        }
+
+        /// <summary>
+        /// 一段 <see cref="ItemTransition"/> 的全部字段。入场与删除共用。
+        /// </summary>
+        private void AddTransitionRows(VisualElement parent, SerializedProperty transition)
+        {
+            AddTrackedPropertyRow(parent, "Duration", transition.FindPropertyRelative(nameof(ItemTransition.Duration)));
+            AddEaseRows(
+                parent,
+                transition.FindPropertyRelative(nameof(ItemTransition.Ease)),
+                transition.FindPropertyRelative(nameof(ItemTransition.Curve)));
+            AddVector2Row(parent, "Offset", transition.FindPropertyRelative(nameof(ItemTransition.Offset)));
+            AddTrackedPropertyRow(parent, "Fade", transition.FindPropertyRelative(nameof(ItemTransition.Fade)));
+            AddTrackedPropertyRow(parent, "Scale Delta", transition.FindPropertyRelative(nameof(ItemTransition.ScaleDelta)));
+            AddTrackedPropertyRow(parent, "Rotation", transition.FindPropertyRelative(nameof(ItemTransition.Rotation)));
+        }
+
+        /// <summary>
+        /// 缓动行：Ease 为 Custom 时才显示 Curve。曲线字段不发 ChangeEvent，改由 SerializedPropertyChangeEvent 追踪。
+        /// </summary>
+        private void AddEaseRows(VisualElement parent, SerializedProperty ease, SerializedProperty curve)
+        {
+            AlicizaRow easeRow = AddTrackedPropertyRow(parent, "Ease", ease);
+            AlicizaRow curveRow = AlicizaEditorUI.AddPropertyRow(parent, "Curve", curve);
+            curveRow?.RegisterCallback<SerializedPropertyChangeEvent>(_ => OnSettingsChanged());
+            SetRowVisible(curveRow, ease.intValue == (int)UITransitionEase.Custom);
+            easeRow?.Q<AlicizaEnumField>()?.RegisterValueChangedCallback(evt =>
+                SetRowVisible(curveRow, ease.enumNames[evt.newValue] == nameof(UITransitionEase.Custom)));
+        }
+
+        private static void SetRowVisible(VisualElement row, bool visible)
+        {
+            if (row != null)
+            {
+                row.style.display = visible ? DisplayStyle.Flex : DisplayStyle.None;
+            }
+        }
+
+        private void OnPreviewAppearClicked()
+        {
+            if (Application.isPlaying && target is RecyclerView recyclerView)
+            {
+                recyclerView.PlayAppear();
+            }
+        }
+
+        private void OnCompleteItemAnimationsClicked()
+        {
+            if (Application.isPlaying && target is RecyclerView recyclerView)
+            {
+                recyclerView.CompleteItemAnimations();
+            }
+        }
+
         #endregion
 
         #region Runtime Refresh
@@ -486,6 +644,7 @@ namespace AlicizaX.UI.Editor
             }
 
             warningCount += AddTemplateStretchWarnings(section.Body, recyclerView);
+            warningCount += AddTemplateCanvasGroupWarnings(section.Body, recyclerView);
 
             section.Header.Add(AlicizaEditorUI.CreateBadge(
                 warningCount > 0 ? warningCount.ToString() : "OK",
@@ -522,6 +681,40 @@ namespace AlicizaX.UI.Editor
             }
 
             return count;
+        }
+
+        private int AddTemplateCanvasGroupWarnings(VisualElement parent, RecyclerView recyclerView)
+        {
+            ViewHolder[] templates = recyclerView.Templates;
+            if (templates == null)
+            {
+                return 0;
+            }
+
+            int count = 0;
+            for (int i = 0; i < templates.Length; i++)
+            {
+                if (TemplateMissesCanvasGroup(recyclerView, templates[i]))
+                {
+                    AddDiagnosticRow(
+                        parent,
+                        $"Template '{templates[i].name}' has no CanvasGroup but its item animations need one (fade, reflow or remove); one will be added at runtime.",
+                        AlicizaValueTone.Warning);
+                    count++;
+                }
+            }
+
+            return count;
+        }
+
+        /// <summary>
+        /// 与运行时同一条规则（<see cref="ItemAnimator.NeedsCanvasGroup"/>）：动画需要 CanvasGroup 而模板根节点没有。
+        /// </summary>
+        private static bool TemplateMissesCanvasGroup(RecyclerView recyclerView, ViewHolder template)
+        {
+            return template != null &&
+                   template.GetComponent<CanvasGroup>() == null &&
+                   ItemAnimator.NeedsCanvasGroup(recyclerView.ItemAnimation, template.GetComponent<ItemAnimationOverride>());
         }
 
         private void RefreshRuntimeSection()
@@ -591,6 +784,11 @@ namespace AlicizaX.UI.Editor
                 "Pool",
                 string.IsNullOrEmpty(poolStats) ? "<None>" : poolStats,
                 string.IsNullOrEmpty(poolStats) ? AlicizaValueTone.Muted : AlicizaValueTone.Default);
+            AlicizaEditorUI.AddValueRow(
+                _runtimeContent,
+                "Item Animation",
+                recyclerView.IsItemAnimating ? "Playing" : "Idle",
+                recyclerView.IsItemAnimating ? AlicizaValueTone.Accent : AlicizaValueTone.Muted);
         }
 
         private void RefreshRepairState(bool force = false)
@@ -617,10 +815,12 @@ namespace AlicizaX.UI.Editor
             bool missingScrollbarEx = recyclerView != null &&
                                       recyclerView.Scrollbar != null &&
                                       recyclerView.Scrollbar.GetComponent<ScrollbarEx>() == null;
+            bool missingCanvasGroup = recyclerView != null && HasTemplateMissingCanvasGroup(recyclerView);
             string signature =
                 (missingLayout ? "1" : "0") +
                 (missingScroller ? "1" : "0") +
-                (missingScrollbarEx ? "1" : "0");
+                (missingScrollbarEx ? "1" : "0") +
+                (missingCanvasGroup ? "1" : "0");
 
             if (!force && signature == _repairSignature)
             {
@@ -630,7 +830,7 @@ namespace AlicizaX.UI.Editor
             _repairSignature = signature;
             _repairRoot.Clear();
 
-            if (!missingLayout && !missingScroller && !missingScrollbarEx)
+            if (!missingLayout && !missingScroller && !missingScrollbarEx && !missingCanvasGroup)
             {
                 return;
             }
@@ -668,6 +868,35 @@ namespace AlicizaX.UI.Editor
                     "Add the missing ScrollbarEx component to the bound scrollbar.",
                     OnAddScrollbarExClicked);
             }
+
+            if (missingCanvasGroup)
+            {
+                AddRepairAction(
+                    section.Body,
+                    "Templates",
+                    "Add CanvasGroup",
+                    "Add a CanvasGroup to every fading template root, so instances never add one at runtime.",
+                    OnAddTemplateCanvasGroupsClicked);
+            }
+        }
+
+        private static bool HasTemplateMissingCanvasGroup(RecyclerView recyclerView)
+        {
+            ViewHolder[] templates = recyclerView.Templates;
+            if (templates == null)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < templates.Length; i++)
+            {
+                if (TemplateMissesCanvasGroup(recyclerView, templates[i]))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private bool HasMissingLayoutManager()
@@ -710,6 +939,8 @@ namespace AlicizaX.UI.Editor
             {
                 _dropArea.style.display = editing ? DisplayStyle.Flex : DisplayStyle.None;
             }
+
+            SetRowVisible(_animationPreviewRow, !editing);
 
             if (wasKnown)
             {
@@ -1573,6 +1804,58 @@ namespace AlicizaX.UI.Editor
             Undo.AddComponent<ScrollbarEx>(recyclerView.Scrollbar.gameObject);
             EditorUtility.SetDirty(recyclerView.Scrollbar);
             ScheduleStructureRefresh();
+        }
+
+        private void OnAddTemplateCanvasGroupsClicked()
+        {
+            RecyclerView recyclerView = target as RecyclerView;
+            ViewHolder[] templates = recyclerView != null ? recyclerView.Templates : null;
+            if (templates == null)
+            {
+                return;
+            }
+
+            for (int i = 0; i < templates.Length; i++)
+            {
+                if (!TemplateMissesCanvasGroup(recyclerView, templates[i]))
+                {
+                    continue;
+                }
+
+                GameObject template = templates[i].gameObject;
+                if (!EditorUtility.IsPersistent(template))
+                {
+                    Undo.AddComponent<CanvasGroup>(template);
+                    continue;
+                }
+
+                // 模板在 prefab 资源里（资源根或其中的子节点）：资源不能直接 AddComponent，走 prefab 内容编辑，
+                // 并在内容里找到与模板对应的那个节点，而不是加到内容根上。
+                string path = AssetDatabase.GetAssetPath(template);
+                GameObject contents = PrefabUtility.LoadPrefabContents(path);
+                try
+                {
+                    FindCounterpart(contents.transform, template.transform).gameObject.AddComponent<CanvasGroup>();
+                    PrefabUtility.SaveAsPrefabAsset(contents, path);
+                }
+                finally
+                {
+                    PrefabUtility.UnloadPrefabContents(contents);
+                }
+            }
+
+            ScheduleStructureRefresh();
+        }
+
+        /// <summary>
+        /// prefab 资源里的 <paramref name="source"/> 在 LoadPrefabContents 内容里对应的节点。两者层级相同，
+        /// 按兄弟序号逐级下行（同名兄弟也不会认错）。
+        /// </summary>
+        private static Transform FindCounterpart(Transform contentsRoot, Transform source)
+        {
+            return source.parent == null
+                ? contentsRoot
+                : FindCounterpart(contentsRoot, source.parent).GetChild(source.GetSiblingIndex());
         }
 
         private void RestoreLayoutManagerFromTypeNameIfMissing()

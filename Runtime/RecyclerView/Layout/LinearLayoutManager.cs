@@ -117,15 +117,11 @@ namespace AlicizaX.UI
                 : new Vector2(position, 0);
         }
 
-        public override void Layout(ViewHolder viewHolder, int index)
+        protected override Vector3 GetRenderPosition(int index, ViewHolder viewHolder)
         {
-            if (variableItemLength)
-            {
-                LayoutFromItemStart(viewHolder, index);
-                return;
-            }
-
-            base.Layout(viewHolder, index);
+            return variableItemLength
+                ? GetRenderPositionFromItemStart(index, viewHolder)
+                : base.GetRenderPosition(index, viewHolder);
         }
 
         public override Vector2 CalculateContentOffset()

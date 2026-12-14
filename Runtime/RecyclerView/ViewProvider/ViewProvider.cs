@@ -11,6 +11,12 @@ namespace AlicizaX.UI
     internal sealed class ViewProvider
     {
         private readonly List<ViewHolder> visibleHolders = new List<ViewHolder>(16);
+
+        /// <summary>
+        /// 结构事务期间被回收的项：保持绑定与当前外观，等提交时由 ItemAnimator 决定复用、变成幽灵项还是入池。
+        /// </summary>
+        private readonly List<ViewHolder> scrap = new List<ViewHolder>(16);
+
         private ViewHolder[] removeBuffer = new ViewHolder[4];
         private int[] removeSlots = new int[4];
         private readonly ViewHolderPool pool;
@@ -18,21 +24,24 @@ namespace AlicizaX.UI
         private int lastWarmSignature;
         private bool hasWarmSignature;
         private bool templateErrorLogged;
-#if UNITY_EDITOR || DEVELOPMENT_BUILD
+#if UNITY_EDITOR || ENABLE_PROFILER || UNITY_INCLUDE_INSTRUMENTATION
         private string cachedPoolStats;
         private int cachedPoolStatsStamp = -1;
 #endif
 
-        public ViewProvider(RecyclerView recyclerView, ViewHolder[] templates)
+        public ViewProvider(RecyclerView recyclerView, ViewHolder[] templates, ItemAnimator animator)
         {
             this.recyclerView = recyclerView;
             this.templates = templates;
+            this.animator = animator;
             warmCountsByTemplateId = new int[templates.Length];
-            pool = new ViewHolderPool(new ViewHolderFactory(templates, recyclerView.Content), templates.Length);
+            pool = new ViewHolderPool(new ViewHolderFactory(templates, recyclerView.Content, animator), templates.Length);
+            animator.Attach(this);
         }
 
         private readonly RecyclerView recyclerView;
         private readonly ViewHolder[] templates;
+        private readonly ItemAnimator animator;
 
         internal IAdapter Adapter { get; set; }
 
@@ -59,7 +68,7 @@ namespace AlicizaX.UI
         {
             get
             {
-#if UNITY_EDITOR || DEVELOPMENT_BUILD
+#if UNITY_EDITOR || ENABLE_PROFILER || UNITY_INCLUDE_INSTRUMENTATION
                 int stamp = pool.HitCount + pool.MissCount + pool.DestroyCount;
                 if (cachedPoolStats == null || cachedPoolStatsStamp != stamp)
                 {
@@ -90,7 +99,7 @@ namespace AlicizaX.UI
 
                 int dataIndex = LayoutManager.GetDataIndex(i);
                 int templateId = Adapter.GetTemplateId(dataIndex);
-                ViewHolder viewHolder = Allocate(templateId);
+                ViewHolder viewHolder = Allocate(templateId, dataIndex);
                 if (viewHolder == null)
                 {
                     continue;
@@ -100,14 +109,16 @@ namespace AlicizaX.UI
                 visibleHolders.Add(viewHolder);
 
                 LayoutManager.Layout(viewHolder, i);
-                Adapter.OnBindViewHolder(viewHolder, dataIndex);
-                recyclerView.MeasureBoundHolder(viewHolder);
+                Bind(viewHolder, dataIndex);
+                animator.Collect(viewHolder);
             }
         }
 
         internal bool TryReuseVisibleRange(int targetStart, int targetEnd)
         {
-            if (visibleHolders.Count <= 0 || targetEnd < targetStart)
+            // 结构事务期间不就地改绑：改绑会把旧数据的实例直接换成新数据，旧数据既不补位也不退场。
+            // 整段经 scrap 按身份复用，效果同样不重复 SetActive。
+            if (animator.IsRetaining || visibleHolders.Count <= 0 || targetEnd < targetStart)
             {
                 return false;
             }
@@ -160,10 +171,22 @@ namespace AlicizaX.UI
 
                     ViewHolder viewHolder = visibleHolders[slot];
                     int dataIndex = LayoutManager.GetDataIndex(layoutIndex);
+                    // 复用到别的数据上等同于回收后新建：旧数据的动画就地完成，新数据按新绑定参与当前批次。
+                    // Loop 重锚时数据不变，动画保持连续。
+                    bool rebound = viewHolder.DataIndex != dataIndex;
+                    if (rebound)
+                    {
+                        animator.Detach(viewHolder);
+                    }
+
                     viewHolder.SetTemplate(viewHolder.TemplateId, layoutIndex, dataIndex, recyclerView);
                     LayoutManager.Layout(viewHolder, layoutIndex);
-                    Adapter.OnBindViewHolder(viewHolder, dataIndex);
-                    recyclerView.MeasureBoundHolder(viewHolder);
+                    Bind(viewHolder, dataIndex);
+                    if (rebound)
+                    {
+                        animator.Collect(viewHolder);
+                    }
+
                     slot++;
                 }
             }
@@ -204,10 +227,8 @@ namespace AlicizaX.UI
             {
                 ViewHolder holder = removeBuffer[i];
                 removeBuffer[i] = null;
-                int templateId = holder.TemplateId;
                 RemoveVisibleSlot(removeSlots[i]);
-                holder.OnRecycled();
-                pool.Free(templateId, holder);
+                Release(holder);
             }
         }
 
@@ -313,8 +334,7 @@ namespace AlicizaX.UI
                     continue;
                 }
 
-                Adapter.OnBindViewHolder(holder, holder.DataIndex);
-                recyclerView.MeasureBoundHolder(holder);
+                Bind(holder, holder.DataIndex);
                 rebound++;
             }
 
@@ -381,10 +401,8 @@ namespace AlicizaX.UI
                     continue;
                 }
 
-                int templateId = holder.TemplateId;
                 visibleHolders.RemoveAt(i);
-                holder.OnRecycled();
-                pool.Free(templateId, holder);
+                Release(holder);
                 recycled++;
             }
 
@@ -401,10 +419,8 @@ namespace AlicizaX.UI
                     continue;
                 }
 
-                int templateId = viewHolder.TemplateId;
                 visibleHolders.RemoveAt(i);
-                viewHolder.OnRecycled();
-                pool.Free(templateId, viewHolder);
+                Release(viewHolder);
             }
 
             visibleHolders.Clear();
@@ -441,7 +457,8 @@ namespace AlicizaX.UI
         }
 
         /// <summary>
-        /// 按可见窗口预热对象池。签名不变时直接返回：布局刷新不能反复重算预热分布。
+        /// 按可见窗口预热对象池，每个模板再加上它自己的结构动画池预算（<see cref="ItemAnimator.StructureBudget"/>）。
+        /// 签名不变时直接返回：布局刷新不能反复重算预热分布。
         /// </summary>
         internal void PreparePool()
         {
@@ -460,7 +477,9 @@ namespace AlicizaX.UI
 
             PrepareVisibleStorage(warmCount);
 
-            int signature = ComputeWarmSignature(start, end, warmCount);
+            // 每个模板的预算 max(w, MaxGhosts) 由 w = 1 时的值唯一确定（窗口里出现的模板至少一项）：
+            // 结构动画开关或 MaxGhosts 变化都会改变签名。
+            int signature = ComputeWarmSignature(start, end, warmCount, animator.StructureBudget(1));
             if (hasWarmSignature && signature == lastWarmSignature)
             {
                 return;
@@ -493,7 +512,7 @@ namespace AlicizaX.UI
                     continue;
                 }
 
-                int targetCount = count + buffer;
+                int targetCount = count + buffer + animator.StructureBudget(count);
                 pool.EnsureCapacity(templateId, targetCount);
                 pool.Warm(templateId, targetCount);
             }
@@ -510,7 +529,7 @@ namespace AlicizaX.UI
             pool.Dispose();
         }
 
-        [System.Diagnostics.Conditional("UNITY_EDITOR"), System.Diagnostics.Conditional("DEVELOPMENT_BUILD")]
+        [System.Diagnostics.Conditional("UNITY_EDITOR"), System.Diagnostics.Conditional("UNITY_ASSERTIONS"), System.Diagnostics.Conditional("UNITY_ENABLE_CHECKS")]
         internal void ValidateInvariants()
         {
             for (int i = 0; i < visibleHolders.Count; i++)
@@ -523,7 +542,63 @@ namespace AlicizaX.UI
             }
         }
 
-        private ViewHolder Allocate(int templateId)
+        /// <summary>
+        /// 可见项离开可见列表的唯一入口。结构事务期间进 scrap，保持绑定与当前外观，由提交决定去向；
+        /// 否则先结束动画（不让旧运动写到复用后的数据上），再入池。
+        /// </summary>
+        private void Release(ViewHolder holder)
+        {
+            if (animator.IsRetaining)
+            {
+                holder.BatchStamp = 0;
+                scrap.Add(holder);
+                return;
+            }
+
+            animator.Detach(holder);
+            Recycle(holder);
+        }
+
+        /// <summary>
+        /// 解绑并入池。动画已结束的实例（离开可见列表的项、播完的幽灵项）都从这里回池。
+        /// </summary>
+        internal void Recycle(ViewHolder holder)
+        {
+            int templateId = holder.TemplateId;
+            holder.OnRecycled();
+            pool.Free(templateId, holder);
+        }
+
+        internal bool TryTakeScrap(out ViewHolder holder)
+        {
+            int last = scrap.Count - 1;
+            if (last < 0)
+            {
+                holder = null;
+                return false;
+            }
+
+            holder = scrap[last];
+            scrap.RemoveAt(last);
+            return true;
+        }
+
+        /// <summary>
+        /// 绑定的唯一实现：先记身份（数据源在通知前就已改好，结构事务只能靠它认出"还是那条数据"），再绑定，最后测量。
+        /// </summary>
+        private void Bind(ViewHolder holder, int dataIndex)
+        {
+            holder.ItemIdentity = Adapter.GetItemIdentity(dataIndex);
+            Adapter.OnBindViewHolder(holder, dataIndex);
+            recyclerView.MeasureBoundHolder(holder);
+        }
+
+        /// <summary>
+        /// 结构事务期间先按身份认领：scrap 里同模板同数据的实例，其次正在退场的幽灵项（复活），都没有才从池里取。
+        /// 认领到的实例保持在屏幕上的外观，提交时从这里补位；之后照常重新绑定，内容一定是新的。
+        /// 池里没有空闲实例时先让幽灵项让位（<see cref="ItemAnimator.ReclaimGhost"/>），不实例化。
+        /// </summary>
+        private ViewHolder Allocate(int templateId, int dataIndex)
         {
             if (!IsValidTemplateId(templateId))
             {
@@ -536,9 +611,46 @@ namespace AlicizaX.UI
                 return null;
             }
 
+            if (animator.IsRetaining)
+            {
+                object identity = Adapter.GetItemIdentity(dataIndex);
+                if (identity != null)
+                {
+                    ViewHolder claimed = ClaimScrap(templateId, identity) ?? animator.TakeGhost(templateId, identity);
+                    if (claimed != null)
+                    {
+                        return claimed;
+                    }
+                }
+            }
+
+            if (pool.GetFreeCount(templateId) == 0)
+            {
+                animator.ReclaimGhost(templateId);
+            }
+
             ViewHolder viewHolder = pool.Allocate(templateId);
             viewHolder?.SetPooledVisible(true);
             return viewHolder;
+        }
+
+        private ViewHolder ClaimScrap(int templateId, object identity)
+        {
+            for (int i = scrap.Count - 1; i >= 0; i--)
+            {
+                ViewHolder holder = scrap[i];
+                if (holder.TemplateId != templateId || !ReferenceEquals(holder.ItemIdentity, identity))
+                {
+                    continue;
+                }
+
+                int last = scrap.Count - 1;
+                scrap[i] = scrap[last];
+                scrap.RemoveAt(last);
+                return holder;
+            }
+
+            return null;
         }
 
         private int GetRecommendedWarmCount(int start, int end)
@@ -566,13 +678,14 @@ namespace AlicizaX.UI
             return Mathf.Min(itemCount, warm);
         }
 
-        private int ComputeWarmSignature(int start, int end, int warmCount)
+        private int ComputeWarmSignature(int start, int end, int warmCount, int structureBudgetKey)
         {
             unchecked
             {
                 int hash = start;
                 hash = hash * 397 ^ end;
                 hash = hash * 397 ^ warmCount;
+                hash = hash * 397 ^ structureBudgetKey;
                 hash = hash * 397 ^ LayoutManager.Unit;
                 hash = hash * 397 ^ Adapter.GetItemCount();
                 hash = hash * 397 ^ Adapter.DataRevision;

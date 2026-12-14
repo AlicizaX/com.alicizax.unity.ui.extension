@@ -146,6 +146,41 @@ namespace AlicizaX.UI.NavigationTests
             Assert.That(endIndex, Is.GreaterThanOrEqualTo(startIndex), $"{context}: 结束索引小于起始索引。");
         }
 
+        /// <summary>
+        /// 每个可见项恰好绑定一次：布局索引连续不重复（没有孤儿项），数据索引不重复且等于布局映射，并覆盖布局给出的可见窗口。
+        /// </summary>
+        private static void AssertVisibleBindingsExact(RecyclerView view, LayoutManager layoutManager, int itemCount, string context)
+        {
+            var layoutIndexes = new HashSet<int>();
+            var dataIndexes = new HashSet<int>();
+            int minLayout = int.MaxValue;
+            int maxLayout = int.MinValue;
+            ViewProvider provider = view.ViewProvider;
+            for (int i = 0; i < provider.VisibleCount; i++)
+            {
+                ViewHolder holder = provider.GetVisibleViewHolder(i);
+                Assert.That(layoutIndexes.Add(holder.Index), Is.True, $"{context}: 布局索引 {holder.Index} 出现两次。");
+                Assert.That(dataIndexes.Add(holder.DataIndex), Is.True, $"{context}: 数据索引 {holder.DataIndex} 被两个可见项绑定。");
+                Assert.That(holder.DataIndex, Is.EqualTo(layoutManager.GetDataIndex(holder.Index)), $"{context}: 布局 {holder.Index} 绑定了错误的数据。");
+                Assert.That(holder.DataIndex, Is.InRange(0, itemCount - 1), $"{context}: 数据索引越界。");
+                minLayout = Mathf.Min(minLayout, holder.Index);
+                maxLayout = Mathf.Max(maxLayout, holder.Index);
+            }
+
+            Assert.That(maxLayout - minLayout + 1, Is.EqualTo(provider.VisibleCount), $"{context}: 可见项不连续（有孤儿项）。");
+            int start = layoutManager.GetStartIndex();
+            int end = layoutManager.GetEndIndex();
+            if (!layoutManager.UsesVirtualLayoutRange)
+            {
+                start = Mathf.Clamp(start, 0, itemCount - 1);
+                end = Mathf.Min(end, itemCount - 1);
+            }
+
+            Assert.That(minLayout, Is.EqualTo(start), $"{context}: 可见窗口起点错误。");
+            Assert.That(maxLayout, Is.GreaterThanOrEqualTo(end), $"{context}: 可见窗口没有覆盖到终点。");
+            Assert.That(maxLayout, Is.LessThanOrEqualTo(end + layoutManager.Unit - 1), $"{context}: 可见窗口越过终点所在组。");
+        }
+
         private static void AssertReachesEnd(RecyclerView view, IAdapter adapter, string context)
         {
             Assert.That(view.TryGetVisibleRange(out _, out int end), Is.True, $"{context}: 没有可见区间。");
@@ -252,6 +287,49 @@ namespace AlicizaX.UI.NavigationTests
             Assert.That(adapter.GetItemCount(), Is.EqualTo(105));
             view.ScrollToIndex(adapter.GetItemCount() - 1, false);
             AssertReachesEnd(view, adapter, "gridEnd");
+        }
+
+        /// <summary>
+        /// 网格在窗口前/窗口内增删：按项平移会打乱行对齐，按行增删的区间簿记随后留下孤儿项、重复绑定。
+        /// 增删后再逐步滚动一遍，孤儿项会在这里暴露。
+        /// </summary>
+        [Test]
+        public void GridInsertAndRemoveInsideTheWindowKeepEveryItemBoundOnce()
+        {
+            var layoutManager = new GridLayoutManager();
+            RecyclerViewFixture.SetField(layoutManager, "cellCount", 3);
+            RecyclerViewFixture target = CreateFixture(layoutManager, new Vector2(110f, 80f));
+            AttachScroller<Scroller>(target);
+            RecyclerView view = target.View;
+            view.Spacing = new Vector2(10f, 10f);
+            var adapter = fixture.Bind(new Adapter<ScrollProbeData>(view));
+            adapter.SetList(BuildData(120, 0f));
+            view.ScrollToIndex(42, false);
+            AssertVisibleBindingsExact(view, layoutManager, adapter.GetItemCount(), "grid 初始");
+
+            int[] offsets = { -20, 0, 1, 7 };
+            for (int round = 0; round < 16; round++)
+            {
+                view.TryGetVisibleRange(out int start, out _);
+                int index = Mathf.Clamp(start + offsets[round % offsets.Length], 0, adapter.GetItemCount() - 1);
+                bool remove = round % 2 == 0;
+                if (remove)
+                {
+                    adapter.RemoveAt(index);
+                }
+                else
+                {
+                    adapter.Insert(index, new ScrollProbeData());
+                }
+
+                string context = "grid " + (remove ? "remove " : "insert ") + index;
+                AssertVisibleBindingsExact(view, layoutManager, adapter.GetItemCount(), context);
+                for (int step = 0; step < 8; step++)
+                {
+                    scroller.ScrollTo(scroller.Position + (round % 4 < 2 ? 37f : -37f));
+                    AssertVisibleBindingsExact(view, layoutManager, adapter.GetItemCount(), context + " 滚动#" + step);
+                }
+            }
         }
 
         // -----------------------------------------------------------------------------------------
@@ -498,6 +576,32 @@ namespace AlicizaX.UI.NavigationTests
                 Assert.That(float.IsNaN(position.x) || float.IsNaN(position.y), Is.False, "Circle: 位置出现 NaN。");
                 Assert.That(float.IsInfinity(position.x) || float.IsInfinity(position.y), Is.False, "Circle: 位置出现 Infinity。");
             }
+        }
+
+        /// <summary>
+        /// 环形布局的布局索引是环绕的（窗口含负索引），结构增量不能按"布局索引 = 数据索引"平移，否则窗口另一侧的副本会重复绑定。
+        /// </summary>
+        [Test]
+        public void CircleInsertAndRemoveKeepEveryItemBoundOnce()
+        {
+            var layoutManager = new CircleLayoutManager();
+            RecyclerViewFixture target = CreateFixture(layoutManager, new Vector2(60f, 60f));
+            AttachScroller<CircleScroller>(target);
+            RecyclerView view = target.View;
+            view.Spacing = Vector2.zero;
+            var adapter = fixture.Bind(new Adapter<ScrollProbeData>(view));
+            adapter.SetList(BuildData(12, 0f));
+            AssertVisibleBindingsExact(view, layoutManager, adapter.GetItemCount(), "circle 初始");
+
+            adapter.InsertRange(2, BuildData(4, 0f));
+            AssertVisibleBindingsExact(view, layoutManager, adapter.GetItemCount(), "circle insert 2 x4");
+            adapter.RemoveAt(3);
+            AssertVisibleBindingsExact(view, layoutManager, adapter.GetItemCount(), "circle remove 3");
+            view.ScrollToIndex(5, false);
+            adapter.Insert(9, new ScrollProbeData());
+            AssertVisibleBindingsExact(view, layoutManager, adapter.GetItemCount(), "circle insert 9");
+            adapter.RemoveRange(0, 3);
+            AssertVisibleBindingsExact(view, layoutManager, adapter.GetItemCount(), "circle remove 0 x3");
         }
 
         [Test]

@@ -30,6 +30,6 @@ namespace AlicizaX.UI
 
         int GetSnapIndex(float position);
 
-        void DoItemAnimation();
+        void ApplyScrollEffect();
     }
 }

@@ -98,7 +98,7 @@ namespace AlicizaX.UI
             if (!pooledInstances.Add(holder))
             {
                 // 重复入池：再折一次会把同一实例放进栈两次，绝不允许。宁可炸掉，也不产生两份所有权。
-#if UNITY_EDITOR || DEVELOPMENT_BUILD
+#if UNITY_EDITOR || UNITY_ASSERTIONS || UNITY_ENABLE_CHECKS
                 throw new InvalidOperationException("ViewHolderPool.Free: the same view holder was released twice.");
 #else
                 return;
@@ -124,7 +124,9 @@ namespace AlicizaX.UI
         }
 
         /// <summary>
-        /// 预热：走 <see cref="Free"/> 的同一条入栈路径，保证 Reset/成员集合的后置条件一致。
+        /// 预热到"活跃 + 空闲 ≥ count"，只补差额；走 <see cref="Free"/> 的同一条入栈路径，保证 Reset/成员集合的后置条件一致。
+        /// 只看空闲栈会在已有 N 个活跃项时再造 N 个：随后整段重建把活跃项全部入池时空闲栈已满，这 N 个被销毁，
+        /// 每次数量变化后的重建都会 Instantiate/Destroy 抖动一遍。
         /// </summary>
         public void Warm(int templateId, int count)
         {
@@ -145,7 +147,7 @@ namespace AlicizaX.UI
             }
 
             Stack<ViewHolder> stack = freeStacks[templateId];
-            while (stack.Count < count)
+            while (activeByTemplate[templateId] + stack.Count < count)
             {
                 ViewHolder created = factory.Create(templateId);
                 if (created == null)
@@ -209,6 +211,11 @@ namespace AlicizaX.UI
         public int GetActiveCount(int templateId)
         {
             return IsValidTemplate(templateId) ? activeByTemplate[templateId] : 0;
+        }
+
+        public int GetFreeCount(int templateId)
+        {
+            return IsValidTemplate(templateId) ? freeStacks[templateId].Count : 0;
         }
 
         public int GetPeakActiveCount(int templateId)

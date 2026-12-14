@@ -72,6 +72,20 @@ namespace AlicizaX.UI
             return Mathf.Clamp(middleCycle * realCount + realIndex, 0, virtualCount - 1);
         }
 
+        /// <summary>
+        /// 适配器当前是否在做循环虚拟（展示数量不等于真实数量）。RecyclerView 与列表项动画共用这一条判定。
+        /// </summary>
+        public static bool IsLooping(IAdapter adapter)
+        {
+            if (adapter == null)
+            {
+                return false;
+            }
+
+            int realCount = adapter.GetRealCount();
+            return realCount > 0 && adapter.GetItemCount() != realCount;
+        }
+
         public static bool ShouldReanchor(int layoutIndex, int realCount, int virtualCount)
         {
             if (realCount <= 0 || virtualCount <= realCount)

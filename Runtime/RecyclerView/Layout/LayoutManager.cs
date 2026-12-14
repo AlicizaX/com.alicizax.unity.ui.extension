@@ -16,7 +16,7 @@ namespace AlicizaX.UI
         public Vector2 ContentSize => contentSize;
 
         /// <summary>
-        /// 内容在交叉轴/主轴上的居中偏移，仅由 <see cref="Layout"/> 使用，不对外暴露。
+        /// 内容在交叉轴/主轴上的居中偏移，仅由 <see cref="GetRenderPosition"/> 使用，不对外暴露。
         /// </summary>
         protected Vector2 contentOffset;
 
@@ -111,6 +111,22 @@ namespace AlicizaX.UI
         /// </summary>
         public virtual bool SupportsMixedTemplateSizes => false;
 
+        /// <summary>
+        /// 能否播放结构动画（补位、删除、滑出）：要求渲染位置沿滚动轴随滚动值线性平移（见 <see cref="ScrollRenderDelta"/>），
+        /// 幽灵项才能跟着内容走。环绕布局不满足，返回 false 时结构变化保持瞬时，入场类动画不受影响。
+        /// </summary>
+        public virtual bool SupportsStructureAnimations => true;
+
+        /// <summary>
+        /// 滚动值变化 <paramref name="scrollDelta"/> 时，内容在 content 坐标下的位移：各布局的渲染位置都是"项起点 − 滚动值"沿主轴映射。
+        /// </summary>
+        internal Vector3 ScrollRenderDelta(float scrollDelta)
+        {
+            return direction == Direction.Vertical
+                ? new Vector3(0f, scrollDelta, 0f)
+                : new Vector3(-scrollDelta, 0f, 0f);
+        }
+
         public LayoutManager()
         {
         }
@@ -167,14 +183,28 @@ namespace AlicizaX.UI
             }
         }
 
-        public virtual void Layout(ViewHolder viewHolder, int index)
+        /// <summary>
+        /// 布局写入的唯一入口：位置只进表现层的布局层，由 ViewHolder 与运动层合成后写 Transform。
+        /// 子类只能改"位置怎么算"（<see cref="GetRenderPosition"/>），结构上无法绕过合成层。
+        /// </summary>
+        public void Layout(ViewHolder viewHolder, int index)
         {
-            Vector2 pos = CalculatePosition(index);
-            Vector3 position = new Vector3(pos.x - contentOffset.x, -pos.y + contentOffset.y, 0f);
-            viewHolder.RectTransform.anchoredPosition3D = position;
+            viewHolder.SetLayoutPosition(GetRenderPosition(index, viewHolder));
         }
 
-        protected void LayoutFromItemStart(ViewHolder viewHolder, int index)
+        /// <summary>
+        /// 第 index 项在 content 下的 anchoredPosition3D（以项中心为准）。
+        /// </summary>
+        protected virtual Vector3 GetRenderPosition(int index, ViewHolder viewHolder)
+        {
+            Vector2 pos = CalculatePosition(index);
+            return new Vector3(pos.x - contentOffset.x, -pos.y + contentOffset.y, 0f);
+        }
+
+        /// <summary>
+        /// 变长项的 <see cref="GetRenderPosition"/>：位置表记录的是项起点，要再沿主轴偏移半个项长。
+        /// </summary>
+        protected Vector3 GetRenderPositionFromItemStart(int index, ViewHolder viewHolder)
         {
             Vector2 pos = CalculatePosition(index);
             float itemLength = GetItemLength(index);
@@ -184,10 +214,9 @@ namespace AlicizaX.UI
             }
 
             float axisOffset = itemLength * 0.5f;
-            Vector3 position = direction == Direction.Vertical
+            return direction == Direction.Vertical
                 ? new Vector3(pos.x - contentOffset.x, -pos.y + contentOffset.y - axisOffset, 0f)
                 : new Vector3(pos.x - contentOffset.x + axisOffset, -pos.y + contentOffset.y, 0f);
-            viewHolder.RectTransform.anchoredPosition3D = position;
         }
 
         protected Vector2 VariableStartContentOffset()
@@ -344,7 +373,10 @@ namespace AlicizaX.UI
             return Mathf.Clamp(PositionToIndex(position), 0, adapter.GetItemCount() - 1);
         }
 
-        public virtual void DoItemAnimation()
+        /// <summary>
+        /// 随滚动位置变化的效果（Circle/Page 的缩放），只写表现层的效果层。与按时间驱动的列表项动画无关。
+        /// </summary>
+        public virtual void ApplyScrollEffect()
         {
         }
 

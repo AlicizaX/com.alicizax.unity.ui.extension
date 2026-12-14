@@ -25,6 +25,7 @@ namespace AlicizaX.UI.NavigationTests
             public int GetRealCount() => Count;
             public int DataRevision => 0;
             public int GetTemplateId(int index) => 0;
+            public object GetItemIdentity(int index) => null;
             public bool TryGetDeclaredLength(int index, out float length) { length = 32; return true; }
             public void OnBindViewHolder(ViewHolder holder, int index) { }
             public void SetChoiceIndex(int index) => Choice = index;
